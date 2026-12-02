@@ -15,12 +15,20 @@ internal static class LamaWatcher
     private const float TickSeconds = 0.25f;
     private const float LookupSeconds = 2f;
 
+    /// <summary>With a working spawn hook: a search only now and then, in case the hook ever misses one.</summary>
+    private const float SafetyLookupSeconds = 60f;
+
     private static readonly HashSet<int> Decharmed = new();
     private static readonly LamaChanges Changes = new();
     private static readonly WalkWatchdog Walks = new();
     private static HerdingObjectiveManager? _herd;
     private static float _nextTick;
     private static float _nextLookup;
+    private static HerdingObjectiveManager? _spawned;
+    private static bool _hookMissed;
+
+    /// <summary>From <see cref="HerdSpawnHook"/>: the game just spawned a herding objective.</summary>
+    public static void ObjectiveSpawned(HerdingObjectiveManager herd) => _spawned = herd;
 
     /// <summary>Called every frame by <see cref="LamaPenRunner"/>.</summary>
     public static void Update(float now)
@@ -97,8 +105,23 @@ internal static class LamaWatcher
         if (Running(_herd)) return _herd;
         if (_herd is not null) ObjectiveEnded(); // `is not null`: our reference, not Unity's "destroyed" check
 
+        if (_spawned is not null)
+        {
+            var spawned = _spawned;
+            if (Running(spawned))
+            {
+                _spawned = null;
+                _herd = spawned;
+                ModLog.Info("Herding objective found (spawn hook).");
+                return _herd;
+            }
+
+            if (spawned == null) _spawned = null; // destroyed before it ever ran
+        }
+
         if (now < _nextLookup) return null;
-        _nextLookup = now + LookupSeconds;
+        bool trustHook = HerdSpawnHook.On && !_hookMissed;
+        _nextLookup = now + (trustHook ? SafetyLookupSeconds : LookupSeconds);
         ModLog.StepOnce("lookup", "first FindObjectsOfType<HerdingObjectiveManager>");
         var all = UObject.FindObjectsOfType<HerdingObjectiveManager>();
         ModLog.StepOnce("lookup-done", "first FindObjectsOfType<HerdingObjectiveManager> done");
@@ -114,6 +137,13 @@ internal static class LamaWatcher
         }
 
         if (found == null) return null;
+        if (trustHook && _spawned is null)
+        {
+            _hookMissed = true;
+            ModLog.Warn("The spawn hook did not report this herding objective; searching every 2 s from now on.");
+        }
+
+        _spawned = null;
         _herd = found;
         ModLog.Info("Herding objective found.");
         return _herd;
